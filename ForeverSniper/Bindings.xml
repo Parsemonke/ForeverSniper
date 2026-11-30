@@ -1,0 +1,11 @@
+<Bindings>
+	<Binding name="FOREVERSNIPER_BUY" header="FOREVERSNIPER" category="ADDONS">
+		ForeverSniper_Buy()
+	</Binding>
+	<Binding name="FOREVERSNIPER_SCAN" category="ADDONS">
+		ForeverSniper_Scan()
+	</Binding>
+	<Binding name="FOREVERSNIPER_TOGGLE" category="ADDONS">
+		ForeverSniper_Toggle()
+	</Binding>
+</Bindings>
