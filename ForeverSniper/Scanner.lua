@@ -951,6 +951,10 @@ function S.StatusLine()
         return "Open the auction house to start sniping."
     end
     if S.scanning then
+        local scan = S.scanning
+        if scan.total > 1 then
+            return ("Scanning %d items (%d/%d)..."):format(ns.WatchCount(), scan.done, scan.total)
+        end
         return ("Scanning %d items..."):format(ns.WatchCount())
     end
     local parts = {}

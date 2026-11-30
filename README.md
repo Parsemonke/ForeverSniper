@@ -5,7 +5,7 @@ A WoW Forever addon for sniping cheap auctions. Keep a watchlist, and Forever Sn
 ## Features
 
 - **Watchlist search**: find any item in your TSM price data by name, even if it isn't listed right now. Press Enter to search the auction house too, with current lowest prices.
-- **Several ways to add items**: Shift-click from bags or chat, type an item ID, or add a whole TSM group at once.
+- **Several ways to add items**: Shift-click from bags or chat, type an item ID, add one of your TSM groups, or paste a TSM group export and pick which subgroups you want.
 - **Max price per item**: a gold amount (`5g`, `1g 50s`) or any TSM price (`60% DBMarket`, `min(5g, 70% DBRecent)`). Empty uses your default.
 - **Auto-scan**: scans your whole watchlist every 30 seconds while the AH is open.
 - **Deal alerts**: deals show in green with a sound, a chat line and a taskbar flash. The best deal's listings are loaded in advance, so your first click buys.
@@ -20,7 +20,7 @@ A WoW Forever addon for sniping cheap auctions. Keep a watchlist, and Forever Sn
 
 ## Installation
 
-1. Download `ForeverSniper-1.0.0.zip` from the [latest release](../../releases/latest).
+1. Download the `ForeverSniper-x.y.z.zip` file from the [latest release](../../releases/latest).
 2. Unzip it into `World of Warcraft\_forever_\Interface\AddOns`. You should end up with `AddOns\ForeverSniper\ForeverSniper.toc`.
 3. Restart the game or type `/reload`.
 
@@ -56,6 +56,7 @@ It also tells you at login if the TSM app hasn't synced in over an hour. You can
 | `/snipe` | Show or hide the window |
 | `/snipe add <link, ID or name> [max]` | Watch an item, e.g. `/snipe add 2447 60% DBMarket` |
 | `/snipe remove <link or ID>` | Stop watching an item |
+| `/snipe clear` | Empty the whole watchlist (asks first) |
 | `/snipe scan` | Scan your watchlist now |
 | `/snipe buy` | Buy the next deal |
 | `/snipe price <price>` | Set the default max price |
@@ -64,9 +65,17 @@ It also tells you at login if the TSM app hasn't synced in over an hour. You can
 
 `/fsnipe` works too, in case another addon uses `/snipe`.
 
-## Sharing watchlists
+## Importing and sharing watchlists
 
-The Watchlist tab has **Export** and **Import** buttons. Import accepts Forever Sniper exports, TSM group strings (`i:2447,i:2449`), item links and item IDs.
+The Watchlist tab has **Import**, **Export** and **Clear** buttons.
+
+**Import** accepts:
+
+- **TSM group exports**: in TSM, open Groups, select a group and export it, then paste the string here. You get a checklist of the group and its subgroups with item counts. Untick what you don't want, optionally set a max price for the whole batch, and click **Add**. TSM has to be loaded for this, because the export is compressed with TSM's libraries.
+- Forever Sniper exports, from **Export** on another character or from a friend.
+- TSM item lists like `i:2447,i:2449`, item links, and lines of plain item IDs.
+
+IDs that aren't real items are skipped. **Clear** removes everything from the watchlist after asking you first.
 
 ## Key bindings
 

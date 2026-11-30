@@ -2,7 +2,7 @@
 ## Title: Forever Sniper
 ## Notes: Snipe cheap auctions from your watchlist, priced with TSM. Reminds you when your TSM data is old.
 ## Author: Parse
-## Version: 1.0.0
+## Version: 1.1.0
 ## IconTexture: Interface\Icons\INV_Misc_Spyglass_03
 ## OptionalDeps: TradeSkillMaster
 ## SavedVariables: ForeverSniperDB

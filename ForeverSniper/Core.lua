@@ -287,9 +287,19 @@ function ns.IsWatched(itemID)
     return ns.db ~= nil and ns.db.watch[itemID] ~= nil
 end
 
+-- False for IDs that aren't items in the game at all (typos, junk from bad imports).
+function ns.ItemExists(itemID)
+    if C_Item.DoesItemExistByID then
+        local ok, exists = pcall(C_Item.DoesItemExistByID, itemID)
+        if ok then return exists and true or false end
+    end
+    return true
+end
+
 function ns.AddWatch(itemID, price)
     itemID = tonumber(itemID)
     if not itemID or itemID <= 0 or not ns.db then return false end
+    if not ns.db.watch[itemID] and not ns.ItemExists(itemID) then return false end
     if ns.db.watch[itemID] then
         if price and price ~= "" then
             ns.db.watch[itemID].price = price
@@ -317,6 +327,16 @@ function ns.SetWatchPrice(itemID, text)
     if entry.price == text then return end
     entry.price = text
     ns.Fire("WATCH_CHANGED", itemID)
+end
+
+function ns.ClearWatch()
+    if not ns.db then return 0 end
+    local n = ns.WatchCount()
+    for id in pairs(ns.db.watch) do
+        ns.db.watch[id] = nil
+        ns.Fire("WATCH_CHANGED", id)
+    end
+    return n
 end
 
 function ns.WatchCount()
@@ -354,39 +374,139 @@ function ns.ExportText()
     return table.concat(lines, "\n")
 end
 
--- Takes our own export, TSM group exports (i:123,i:456), item links or plain IDs.
+-- Takes our own export, TSM item lists (i:123,i:456), item links or lines of
+-- plain item IDs. Returns added, updated, skipped (IDs that aren't items).
+-- TSM's compressed group exports go through ns.DecodeTSMExport instead.
 function ns.ImportText(text)
-    local added, updated = 0, 0
+    local added, updated, skipped = 0, 0, 0
+    local function Add(id, price)
+        id = tonumber(id)
+        local had = ns.IsWatched(id)
+        if ns.AddWatch(id, price) then
+            added = added + 1
+        elseif had then
+            if price and price ~= "" then updated = updated + 1 end
+        else
+            skipped = skipped + 1
+        end
+    end
     for line in (text .. "\n"):gmatch("([^\n]*)\n") do
         local body = line:gsub("%s+#.*$", ""):gsub("^%s*#.*$", "")
         local id, price = body:match("^%s*(%d+)%s*:%s*(.-)%s*$")
         if id then
-            id = tonumber(id)
-            local had = ns.IsWatched(id)
-            ns.AddWatch(id, price)
-            if had then
-                if price ~= "" then updated = updated + 1 end
-            else
-                added = added + 1
+            Add(id, price)
+        elseif body:find("item:%d") or body:find("i:%d") then
+            for itemID in body:gmatch("item:(%d+)") do Add(itemID) end
+            for itemID in body:gmatch("%f[%w]i:(%d+)") do Add(itemID) end
+        elseif body:match("^[%d%s,;]+$") then
+            -- Only a line that is nothing but numbers counts as a list of IDs.
+            for itemID in body:gmatch("%d+") do Add(itemID) end
+        end
+    end
+    return added, updated, skipped
+end
+
+--------------------------------------------------------------------------------
+-- TSM group exports
+--------------------------------------------------------------------------------
+-- TSM's Groups > Export string: LibSerialize -> deflate -> LibDeflate's print
+-- encoding, holding ("TSM_EXPORT", 1, groupName, {itemString = groupPath}, {groupPath = true}, ...).
+-- TSM embeds both libraries and registers them with LibStub, so we borrow them.
+
+function ns.LooksLikeTSMExport(text)
+    if type(text) ~= "string" then return false end
+    local s = text:gsub("%s+", "")
+    return #s >= 20 and s:match("^[%w%(%)]+$") ~= nil and not s:match("^%d+$")
+end
+
+-- Returns { name, total, groups = { {path, label, depth, ids} ... } } or nil, error.
+function ns.DecodeTSMExport(text)
+    local LibStub = _G.LibStub
+    local LD = LibStub and LibStub("LibDeflate", true)
+    local LS = LibStub and LibStub("LibSerialize", true)
+    if not LD or not LS then
+        return nil, "This is a TSM group export. TradeSkillMaster has to be loaded to read it."
+    end
+    local encoded = text:gsub("%s+", "")
+    local compressed = LD:DecodeForPrint(encoded)
+    if not compressed then return nil, "That doesn't look like a TSM export." end
+    local raw
+    if C_EncodingUtil and C_EncodingUtil.DecompressString then
+        local ok, result = pcall(C_EncodingUtil.DecompressString, compressed)
+        if ok and type(result) == "string" then raw = result end
+    end
+    raw = raw or LD:DecompressDeflate(compressed)
+    if not raw then return nil, "Couldn't unpack that TSM export. Is it complete?" end
+    local ok, success, magic, version, groupName, items, groups = pcall(LS.Deserialize, LS, raw)
+    if not ok or not success or magic ~= "TSM_EXPORT" or type(items) ~= "table" then
+        return nil, "Couldn't read that TSM export."
+    end
+    if version ~= 1 then
+        return nil, "This TSM export is from a newer TSM version (" .. tostring(version) .. ")."
+    end
+    groupName = type(groupName) == "string" and groupName or "TSM group"
+
+    local byPath = {}
+    local function Group(path)
+        if not byPath[path] then
+            local depth, last = 0, path
+            if path ~= "" then
+                local _, ticks = path:gsub("`", "")
+                depth = ticks + 1
+                last = path:match("([^`]+)$") or path
             end
-        else
-            local found = false
-            for itemID in body:gmatch("item:(%d+)") do
-                found = true
-                if ns.AddWatch(tonumber(itemID)) then added = added + 1 end
-            end
-            for itemID in body:gmatch("i:(%d+)") do
-                found = true
-                if ns.AddWatch(tonumber(itemID)) then added = added + 1 end
-            end
-            if not found then
-                for itemID in body:gmatch("%f[%d](%d+)%f[%D]") do
-                    if ns.AddWatch(tonumber(itemID)) then added = added + 1 end
+            byPath[path] = { path = path, depth = depth, label = path == "" and groupName or last, ids = {}, seen = {} }
+        end
+        return byPath[path]
+    end
+    Group("")
+    if type(groups) == "table" then
+        for path in pairs(groups) do
+            if type(path) == "string" then
+                -- make sure every parent exists too
+                local parent = path
+                while parent do
+                    Group(parent)
+                    parent = parent:match("^(.*)`[^`]*$")
                 end
             end
         end
     end
-    return added, updated
+    local total, all = 0, {}
+    for itemString, path in pairs(items) do
+        local id = type(itemString) == "string" and tonumber(itemString:match("^i:(%d+)"))
+        if id and type(path) == "string" then
+            local group = Group(path)
+            if not group.seen[id] then
+                group.seen[id] = true
+                group.ids[#group.ids + 1] = id
+            end
+            if not all[id] then
+                all[id] = true
+                total = total + 1
+            end
+        end
+    end
+    local list = {}
+    for _, group in pairs(byPath) do
+        group.seen = nil
+        table.sort(group.ids)
+        list[#list + 1] = group
+    end
+    table.sort(list, function(a, b) return a.path < b.path end)
+    -- Item counts include subgroups.
+    for _, group in ipairs(list) do
+        local n, seen = 0, {}
+        for _, other in ipairs(list) do
+            if group.path == "" or other.path == group.path or other.path:sub(1, #group.path + 1) == group.path .. "`" then
+                for _, id in ipairs(other.ids) do
+                    if not seen[id] then seen[id] = true n = n + 1 end
+                end
+            end
+        end
+        group.count = n
+    end
+    return { name = groupName, total = total, groups = list }
 end
 
 --------------------------------------------------------------------------------
@@ -436,6 +556,7 @@ local HELP = {
     "/snipe - show or hide the window",
     "/snipe add <item link, ID or exact name> [max price] - watch an item",
     "/snipe remove <item link or ID> - stop watching",
+    "/snipe clear - empty the whole watchlist (asks first)",
     "/snipe scan - scan your watchlist now (auction house open)",
     "/snipe buy - buy the next deal (same as the Buy button / key binding)",
     "/snipe price <TSM price or gold> - set the default max price",
@@ -475,6 +596,10 @@ SlashCmdList.FOREVERSNIPER = function(input)
             ns.Print("Couldn't find that item. Use a link, an item ID or the exact name.")
             return
         end
+        if not ns.IsWatched(id) and not ns.ItemExists(id) then
+            ns.Print(("There's no item with ID %d."):format(id))
+            return
+        end
         local isNew = ns.AddWatch(id, price ~= "" and price or nil)
         ns.Print((isNew and "Watching " or "Already watching ") .. (ns.ItemLink(id) or ns.ItemLabel(id)) ..
             (price ~= "" and (" (max " .. price .. ")") or ""))
@@ -485,6 +610,8 @@ SlashCmdList.FOREVERSNIPER = function(input)
         else
             ns.Print("That item isn't on your watchlist.")
         end
+    elseif cmd == "clear" then
+        ns.Fire("CONFIRM_CLEAR")
     elseif cmd == "scan" then
         ns.Scanner.StartScan(true)
     elseif cmd == "buy" then

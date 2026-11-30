@@ -961,12 +961,30 @@ local function BuildWatchPage(page)
     local import = NewButton(page, "Import", 90)
     import:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 4, 4)
     import:SetScript("OnClick", function() UI.ShowIO("import") end)
+    import:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Import")
+        GameTooltip:AddLine("Paste a TSM group export (Groups > Export in TSM), a Forever Sniper export, item links or item IDs.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    import:SetScript("OnLeave", HideTooltip)
     local export = NewButton(page, "Export", 90)
     export:SetPoint("LEFT", import, "RIGHT", 4, 0)
     export:SetScript("OnClick", function() UI.ShowIO("export") end)
+    local clear = NewButton(page, "Clear", 70)
+    clear:SetPoint("LEFT", export, "RIGHT", 4, 0)
+    clear:SetScript("OnClick", function() ns.Fire("CONFIRM_CLEAR") end)
+    clear:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Clear watchlist")
+        GameTooltip:AddLine("Removes every item from your watchlist. Asks first.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    clear:SetScript("OnLeave", HideTooltip)
+    page.clear = clear
     page.defaultLine = Text(page, "GameFontDisableSmall", "RIGHT")
     page.defaultLine:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
-    page.defaultLine:SetWidth(PAGE_W - 220)
+    page.defaultLine:SetWidth(PAGE_W - 300)
 end
 
 local function SearchActive()
@@ -1166,12 +1184,175 @@ end
 --------------------------------------------------------------------------------
 -- Import / export dialog
 --------------------------------------------------------------------------------
+-- Three views: "export" (copy box), "import" (paste box) and "pick" (the
+-- groups of a TSM group export, each with a checkbox).
 
 local io
 
+-- Items in every ticked group, without duplicates.
+local function PickedIDs()
+    local ids, seen = {}, {}
+    for _, group in ipairs(io.export.groups) do
+        if group.selected then
+            for _, id in ipairs(group.ids) do
+                if not seen[id] then
+                    seen[id] = true
+                    ids[#ids + 1] = id
+                end
+            end
+        end
+    end
+    return ids
+end
+
+local function IsInside(group, parent)
+    return parent.path == "" or group.path == parent.path or group.path:sub(1, #parent.path + 1) == parent.path .. "`"
+end
+
+local function UpdatePick()
+    local n = #PickedIDs()
+    io.action:SetText(n == 1 and "Add 1 item" or ("Add %d items"):format(n))
+    io.action:SetEnabled(n > 0)
+    io.pickList:Repaint(io.paintGroup)
+end
+
+-- Ticking a group ticks everything under it too.
+local function SetGroupPicked(group, on)
+    for _, other in ipairs(io.export.groups) do
+        if IsInside(other, group) then other.selected = on end
+    end
+    UpdatePick()
+end
+
+local function BuildGroupRow(row)
+    RowHighlight(row)
+    row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+    row.check:SetSize(22, 22)
+    row.check:SetScript("OnClick", function(self)
+        PlaySound(self:GetChecked() and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+        SetGroupPicked(row.data, self:GetChecked() and true or false)
+    end)
+    row.label = Text(row, "GameFontHighlightSmall")
+    row.label:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
+    row.label:SetPoint("RIGHT", row, "RIGHT", -70, 0)
+    row.count = Text(row, "PriceFontWhite", "RIGHT")
+    row.count:SetPoint("RIGHT", -10, 0)
+    row:SetScript("OnClick", function(self)
+        SetGroupPicked(self.data, not self.data.selected)
+    end)
+    row:SetScript("OnEnter", function(self)
+        local group = self.data
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(group.path == "" and io.export.name or (io.export.name .. " > " .. group.path:gsub("`", " > ")))
+        local shown = 0
+        for _, id in ipairs(group.ids) do
+            if shown == 12 then
+                GameTooltip:AddLine(("...and %d more"):format(#group.ids - shown), 0.6, 0.6, 0.6)
+                break
+            end
+            GameTooltip:AddLine(ns.ItemLabel(id))
+            shown = shown + 1
+        end
+        if #group.ids == 0 then
+            GameTooltip:AddLine("No items of its own, only subgroups.", 0.6, 0.6, 0.6)
+        end
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", HideTooltip)
+    row.built = true
+end
+
+local function PaintGroupRow(row, group)
+    row.data = group
+    Stripe(row, group.index)
+    row.check:ClearAllPoints()
+    row.check:SetPoint("LEFT", 4 + group.depth * 16, 0)
+    row.check:SetChecked(group.selected)
+    row.label:SetText(group.depth == 0 and ns.Color(ns.GOLD, group.label) or group.label)
+    row.count:SetText(group.count > 0 and tostring(group.count) or ns.Color(ns.GRAY, "0"))
+end
+
+local function SetView(view)
+    io.mode = view
+    local pick = view == "pick"
+    io.scroll:SetShown(not pick)
+    io.pickList:ShowList(pick)
+    io.all:SetShown(pick)
+    io.none:SetShown(pick)
+    io.priceLabel:SetShown(pick)
+    io.price:SetShown(pick)
+    io.close:SetText(pick and (BACK or "Back") or (CLOSE or "Close"))
+    io.Inset:SetPoint("TOPLEFT", io, "TOPLEFT", 4, pick and -86 or -60)
+end
+
+local function ShowPick(export)
+    io.export = export
+    for i, group in ipairs(export.groups) do
+        group.index = i
+        group.selected = true
+    end
+    io:SetTitle("Import TSM group")
+    io.hint:SetText(("TSM group %s: %d items in %d groups. Untick the groups you don't want."):format(
+        ns.Color(ns.GOLD, export.name), export.total, #export.groups))
+    io.price:SetText("")
+    SetView("pick")
+    io.pickList:SetItems(export.groups)
+    UpdatePick()
+end
+
+local function DoImport()
+    local text = io.edit:GetText()
+    if ns.LooksLikeTSMExport(text) then
+        local export, err = ns.DecodeTSMExport(text)
+        if export then
+            ShowPick(export)
+            return
+        end
+        -- Not a TSM export after all (or TSM isn't loaded): say why, don't guess.
+        if not text:find("i:%d") and not text:find("item:%d") then
+            ns.Print(err)
+            return
+        end
+    end
+    local added, updated, skipped = ns.ImportText(text)
+    local line = ("Imported %d new items, %d max prices updated."):format(added, updated)
+    if skipped > 0 then
+        line = line .. (" Skipped %d IDs that aren't items."):format(skipped)
+    end
+    ns.Print(line)
+    io:Hide()
+end
+
+local function DoAddPicked()
+    local price = Trim(io.price:GetText())
+    if price ~= "" then
+        local ok, err = ns.TSM.Validate(price)
+        if not ok then
+            ns.Print("Max price not valid: " .. tostring(err))
+            io.price:SetFocus()
+            return
+        end
+    end
+    local added, already = 0, 0
+    for _, id in ipairs(PickedIDs()) do
+        if ns.IsWatched(id) then
+            already = already + 1
+            if price ~= "" then ns.SetWatchPrice(id, price) end
+        elseif ns.AddWatch(id, price ~= "" and price or nil) then
+            added = added + 1
+        end
+    end
+    local line = ("Added %d items from TSM group %s."):format(added, io.export.name)
+    if already > 0 then
+        line = line .. (" %d were already on your watchlist%s."):format(already, price ~= "" and " (max price updated)" or "")
+    end
+    ns.Print(line)
+    io:Hide()
+end
+
 local function BuildIO()
     io = CreateFrame("Frame", "ForeverSniperIOFrame", UIParent, "ButtonFrameTemplate")
-    io:SetSize(480, 380)
+    io:SetSize(500, 420)
     io:SetPoint("CENTER")
     io:SetFrameStrata("DIALOG")
     io:SetToplevel(true)
@@ -1186,7 +1367,7 @@ local function BuildIO()
 
     io.hint = Text(io, "GameFontHighlightSmall")
     io.hint:SetPoint("TOPLEFT", 14, -32)
-    io.hint:SetWidth(450)
+    io.hint:SetWidth(470)
     io.hint:SetWordWrap(true)
 
     local scroll = CreateFrame("ScrollFrame", "ForeverSniperIOScroll", io, "UIPanelScrollFrameTemplate")
@@ -1195,8 +1376,10 @@ local function BuildIO()
     local edit = CreateFrame("EditBox", nil, scroll)
     edit:SetMultiLine(true)
     edit:SetAutoFocus(false)
+    edit:SetMaxLetters(0) -- TSM exports run to thousands of characters
+    if edit.SetMaxBytes then edit:SetMaxBytes(0) end
     edit:SetFontObject(ChatFontNormal)
-    edit:SetWidth(420)
+    edit:SetWidth(440)
     edit:SetScript("OnEscapePressed", function() io:Hide() end)
     edit:SetScript("OnTextChanged", function(self, userInput)
         if userInput and io.mode == "export" then
@@ -1207,15 +1390,59 @@ local function BuildIO()
     scroll:SetScrollChild(edit)
     scroll:EnableMouse(true)
     scroll:SetScript("OnMouseDown", function() edit:SetFocus() end)
+    io.scroll = scroll
     io.edit = edit
 
-    local action = NewButton(io, "Import", 110)
+    -- Group picker for TSM exports
+    io.paintGroup = PaintGroupRow
+    io.pickList = NewList(io, ROW_H, function(row, group)
+        if not row.built then BuildGroupRow(row) end
+        PaintGroupRow(row, group)
+    end)
+    io.pickList:SetPoint("TOPLEFT", io.Inset, "TOPLEFT", 4, -4)
+    io.pickList:SetPoint("BOTTOMRIGHT", io.Inset, "BOTTOMRIGHT", -22, 4)
+
+    io.all = NewButton(io, ALL or "All", 60, 20)
+    io.all:SetPoint("TOPRIGHT", io, "TOPRIGHT", -10, -60)
+    io.all:SetScript("OnClick", function()
+        for _, group in ipairs(io.export.groups) do group.selected = true end
+        UpdatePick()
+    end)
+    io.none = NewButton(io, NONE or "None", 60, 20)
+    io.none:SetPoint("RIGHT", io.all, "LEFT", -4, 0)
+    io.none:SetScript("OnClick", function()
+        for _, group in ipairs(io.export.groups) do group.selected = false end
+        UpdatePick()
+    end)
+
+    io.priceLabel = Text(io, "GameFontNormalSmall")
+    io.priceLabel:SetPoint("TOPLEFT", 14, -64)
+    io.priceLabel:SetText("Max price")
+    io.price = CreateFrame("EditBox", nil, io, "InputBoxTemplate")
+    io.price:SetSize(180, 20)
+    io.price:SetAutoFocus(false)
+    io.price:SetPoint("LEFT", io.priceLabel, "RIGHT", 10, 0)
+    io.price:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    io.price:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    io.price.hint = Text(io.price, "GameFontDisableSmall")
+    io.price.hint:SetPoint("LEFT", 2, 0)
+    io.price.hint:SetText("empty = default")
+    io.price:HookScript("OnTextChanged", function(self) self.hint:SetShown(self:GetText() == "") end)
+    io.price:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Max price for these items")
+        GameTooltip:AddLine("A gold amount (5g) or a TSM price (60% DBMarket). Empty uses your default. You can change single items later on the Watchlist tab.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    io.price:SetScript("OnLeave", HideTooltip)
+
+    local action = NewButton(io, "Import", 130)
     action:SetPoint("BOTTOMRIGHT", io, "BOTTOMRIGHT", -6, 4)
     action:SetScript("OnClick", function()
         if io.mode == "import" then
-            local added, updated = ns.ImportText(edit:GetText())
-            ns.Print(("Imported: %d new items, %d max prices updated."):format(added, updated))
-            io:Hide()
+            DoImport()
+        elseif io.mode == "pick" then
+            DoAddPicked()
         else
             edit:SetFocus()
             edit:HighlightText()
@@ -1224,12 +1451,26 @@ local function BuildIO()
     io.action = action
     local close = NewButton(io, CLOSE or "Close", 90)
     close:SetPoint("BOTTOMLEFT", io, "BOTTOMLEFT", 4, 4)
-    close:SetScript("OnClick", function() io:Hide() end)
+    close:SetScript("OnClick", function()
+        if io.mode == "pick" then
+            -- Back to the paste box, text still there.
+            io:SetTitle("Import watchlist")
+            io.hint:SetText(io.importHint)
+            io.action:SetText("Import")
+            io.action:SetEnabled(true)
+            SetView("import")
+        else
+            io:Hide()
+        end
+    end)
+    io.close = close
+    io.importHint = "Paste a TSM group export (TSM: Groups > Export), a Forever Sniper export, item links or item IDs. Existing items keep their max price unless the import sets one."
 end
 
 function UI.ShowIO(mode)
     if not io then BuildIO() end
-    io.mode = mode
+    SetView(mode)
+    io.action:SetEnabled(true)
     if mode == "export" then
         io:SetTitle("Export watchlist")
         io.exportText = ns.ExportText()
@@ -1238,15 +1479,41 @@ function UI.ShowIO(mode)
         io.action:SetText("Select all")
     else
         io:SetTitle("Import watchlist")
-        io.hint:SetText("Paste a Forever Sniper export, a TSM group export (i:123,i:456), item links or item IDs. Existing items keep their settings unless the import gives a max price.")
+        io.hint:SetText(io.importHint)
         io.edit:SetText("")
         io.action:SetText("Import")
     end
-    io.Inset:SetPoint("TOPLEFT", io, "TOPLEFT", 4, -60)
     io:Show()
     io.edit:SetFocus()
     if mode == "export" then io.edit:HighlightText() end
 end
+
+--------------------------------------------------------------------------------
+-- Clear the watchlist
+--------------------------------------------------------------------------------
+
+StaticPopupDialogs["FOREVERSNIPER_CLEAR"] = {
+    text = "Remove all %d items from your Forever Sniper watchlist?",
+    button1 = YES or "Yes",
+    button2 = NO or "No",
+    OnAccept = function()
+        local n = ns.ClearWatch()
+        ns.Print(("Watchlist cleared (%d items removed)."):format(n))
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+ns.On("CONFIRM_CLEAR", function()
+    local n = ns.WatchCount()
+    if n == 0 then
+        ns.Print("Your watchlist is already empty.")
+        return
+    end
+    StaticPopup_Show("FOREVERSNIPER_CLEAR", n)
+end)
 
 --------------------------------------------------------------------------------
 -- TSM popup
